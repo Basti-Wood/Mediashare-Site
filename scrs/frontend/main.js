@@ -133,7 +133,7 @@ async function loadMode() {
     try {
         const res  = await fetch(`/api/mode/${encodeURIComponent(channel)}`);
         if (!res.ok) throw new Error(res.status);
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (channel !== currentChannel || savingMode) return;
         modeSelect.value = data.mode || 'requests';
         renderLoopButton(data.mylistLoop === true);
@@ -168,7 +168,7 @@ async function saveMode(update) {
             headers: { 'Content-Type': 'application/json' },
             body:    JSON.stringify(update)
         });
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (!res.ok) throw new Error(data.error || 'Could not save playback settings.');
         if (channel !== currentChannel) return;
         modeSelect.value = data.mode;
@@ -247,7 +247,7 @@ async function loadMyList() {
     try {
         const res  = await fetch(`/api/mylist/${encodeURIComponent(channel)}`);
         if (!res.ok) throw new Error(res.status);
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (channel !== currentChannel) return;
         renderMyList(Array.isArray(data.items) ? data.items : []);
     } catch (e) {
@@ -262,7 +262,7 @@ async function shuffleMyList() {
     mylistShuffleBtn.disabled = true;
     try {
         const res = await fetch(`/api/mylist/${encodeURIComponent(channel)}/shuffle`, { method: 'POST' });
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (!res.ok) throw new Error(data.error || 'Could not shuffle My List.');
         if (channel !== currentChannel) return;
         renderMyList(data.items);
@@ -287,7 +287,7 @@ async function addToMyList(url) {
             headers: { 'Content-Type': 'application/json' },
             body:    JSON.stringify({ url: url.trim() })
         });
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (!res.ok) {
             mylistAddStatus.className = 'is-size-7 mb-3 has-text-danger';
             mylistAddStatus.textContent = data.error || 'Failed to add.';
@@ -386,7 +386,7 @@ async function loadLocalFolders() {
     try {
         const res  = await fetch(`/api/local/${encodeURIComponent(channel)}/folders`);
         if (!res.ok) throw new Error(res.status);
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (channel !== currentChannel) return;
         const folders = Array.isArray(data.folders) ? data.folders : [];
         // Rebuild folder select dropdown
@@ -427,7 +427,7 @@ async function createLocalFolder() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ name })
         });
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (!res.ok) {
             localFolderStatus.className = 'is-size-7 mb-3 has-text-danger';
             localFolderStatus.textContent = data.error || 'Failed to create folder.';
@@ -450,7 +450,7 @@ async function deleteLocalFolder(name) {
     try {
         const res = await fetch(`/api/local/${encodeURIComponent(currentChannel)}/folders/${encodeURIComponent(name)}`,
                     { method: 'DELETE' });
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (!res.ok) throw new Error(data.error || 'Could not delete folder.');
         if (localCurrentFolder === name) {
             localCurrentFolder = '';
@@ -472,7 +472,7 @@ async function loadLocalFiles() {
         const folder = localCurrentFolder ? `/${encodeURIComponent(localCurrentFolder)}` : '';
         const res = await fetch(`/api/local/${encodeURIComponent(channel)}/files${folder}`);
         if (!res.ok) throw new Error(res.status);
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (channel !== currentChannel || folder !== (localCurrentFolder ? `/${encodeURIComponent(localCurrentFolder)}` : '')) return;
         const files = Array.isArray(data.files) ? data.files : [];
         localFileCount.textContent = files.length;
@@ -538,7 +538,7 @@ async function queueLocalFiles(folder, filename, button) {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ folder, ...(filename === undefined ? {} : { filename }) })
         });
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (!res.ok) throw new Error(data.error || 'Could not add local files.');
         if (channel !== currentChannel) return;
         setMyListPlaybackStatus(data.playNext
@@ -559,7 +559,7 @@ async function loadLocalPlaylists() {
     if (!channel) return;
     try {
         const res = await fetch(`/api/local/${encodeURIComponent(channel)}/playlists`);
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (!res.ok) throw new Error(data.error || 'Could not load saved playlists.');
         if (channel !== currentChannel) return;
         const playlists = Array.isArray(data.playlists) ? data.playlists : [];
@@ -592,7 +592,7 @@ async function loadLocalPlaylist(id, button) {
     if (button) button.disabled = true;
     try {
         const res = await fetch(`/api/local/${encodeURIComponent(channel)}/playlists/${encodeURIComponent(id)}/load`, { method: 'POST' });
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (!res.ok) throw new Error(data.error || 'Could not load the playlist.');
         if (channel !== currentChannel) return;
         setMyListPlaybackStatus(`My List replaced with ${data.total} playlist songs. The current song finishes first.`);
@@ -614,7 +614,7 @@ async function deleteLocalPlaylist(id, button) {
     if (button) button.disabled = true;
     try {
         const res = await fetch(`/api/local/${encodeURIComponent(channel)}/playlists/${encodeURIComponent(id)}`, { method: 'DELETE' });
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (!res.ok) throw new Error(data.error || 'Could not delete the playlist.');
     } catch (err) {
         if (channel === currentChannel) setMyListPlaybackStatus(err.message, true);
@@ -679,7 +679,7 @@ async function loadLocalImport() {
     try {
         const res = await fetch(`/api/local/${encodeURIComponent(channel)}/playlist-import`);
         if (!res.ok) throw new Error(res.status);
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (channel !== currentChannel || sequence !== localImportSequence) return;
         renderLocalImport(data.job);
     } catch {
@@ -703,7 +703,7 @@ async function startLocalImport() {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ url })
         });
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (!res.ok) throw new Error(data.error || 'Could not import the playlist.');
         if (channel !== currentChannel) return;
         localPlaylistUrl.value = '';
@@ -731,7 +731,7 @@ async function cancelLocalImport() {
     try {
         const res = await fetch(`/api/local/${encodeURIComponent(channel)}/playlist-import/${encodeURIComponent(job.id)}`,
             { method: 'DELETE' });
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (!res.ok) throw new Error(data.error || 'Could not cancel import.');
         if (channel === currentChannel) renderLocalImport(data.job);
     } catch (err) {
@@ -757,7 +757,7 @@ async function uploadLocalFiles() {
         const res = await fetch(
             `/api/local/${encodeURIComponent(channel)}/upload${folder ? '/' + encodeURIComponent(folder) : ''}`,
             { method: 'POST', body: formData });
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (channel !== currentChannel) return;
         if (!res.ok) {
             localUploadStatus.className = 'is-size-7 mb-3 has-text-danger';
@@ -797,7 +797,7 @@ async function playLocalNow(folder, name) {
         const res = await fetch(
             `/api/local/${encodeURIComponent(currentChannel)}/play/${path}${encodeURIComponent(name)}`,
             { method: 'POST' });
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (!res.ok) {
             alert(data.error || 'Failed to play file.');
         }
@@ -871,7 +871,7 @@ async function loadMedia() {
     try {
         const res  = await fetch(`/api/media/${encodeURIComponent(currentChannel)}`);
         if (!res.ok) throw new Error(res.status);
-        const data = await res.json();
+        const data = await readApiJson(res);
         renderMedia(Array.isArray(data.media) ? data.media : []);
     } catch (e) {
         console.error('Failed to load media', e);
@@ -920,7 +920,7 @@ async function loadChannelAudioSettings() {
     try {
         const res = await fetch(`/api/channels/${encodeURIComponent(channel)}/audio-settings`, { cache: 'no-store' });
         if (!res.ok) throw new Error(res.status);
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (channel !== currentChannel) return;
         renderChannelPause(data.settings, data.revision);
         pauseCurrentBtn.disabled = false;
@@ -938,7 +938,7 @@ pauseCurrentBtn.addEventListener('click', async () => {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ paused: !channelAudioPaused })
         });
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (!res.ok) throw new Error(data.error || 'Could not pause/resume playback.');
         if (channel === currentChannel) renderChannelPause(data.settings, data.revision);
     } catch (err) {
@@ -1062,7 +1062,7 @@ async function init() {
     const res = await fetch('/api/auth/me').catch(() => null);
     if (!res || !res.ok) { window.location.href = '/'; return; }
 
-    user = (await res.json()).user;
+    user = (await readApiJson(res)).user;
     navUser.textContent = `Logged in as ${user.username}`;
 
     const channels = [user.channel, ...(user.access_accounts || [])];

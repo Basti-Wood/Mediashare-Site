@@ -7,6 +7,7 @@ docker-compose*.yml
 README*
 *.md
 *.log
+data/
 data/local-media/
 data/audio-settings/
 data/sessions/

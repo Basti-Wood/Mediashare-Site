@@ -208,7 +208,7 @@ function syncPlayback(stateOverride) {
             const res = await fetch(`/api/channels/${encodeURIComponent(CHANNEL)}/playback${reporting ? '/report' : ''}`,
                 reporting ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { cache: 'no-store' });
             if (!res.ok) return;
-            const data = await res.json();
+            const data = await readApiJson(res);
             if (id !== currentItemId || advancing) return;
             if (data.playback && data.playback.playbackId !== id) { fetchAndPlay(); return; }
             acceptPlaybackState(data.playback, sentAt);
@@ -233,7 +233,7 @@ async function seekPlayback(position) {
         const res = await fetch(`/api/channels/${encodeURIComponent(CHANNEL)}/playback/seek`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ playbackId: id, position })
         });
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (id !== currentItemId) return;
         if (!res.ok) throw new Error(data.error || 'Sign in to the dashboard to seek shared playback.');
         acceptPlaybackState(data.playback, sentAt);
@@ -284,7 +284,7 @@ async function loadSavedAudioSettings() {
     try {
         const res = await fetch(`/api/channels/${encodeURIComponent(CHANNEL)}/audio-settings`, { cache: 'no-store' });
         if (!res.ok) throw new Error(res.status);
-        const data = await res.json();
+        const data = await readApiJson(res);
         acceptAudioSettings(data.settings, data.revision);
     } catch { showPlaybackMessage('Saved audio settings could not be loaded. Check the server update and retry.'); }
 }
@@ -300,7 +300,7 @@ function flushAudioSettings() {
             const res = await fetch(`/api/channels/${encodeURIComponent(CHANNEL)}/audio-settings`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(update), keepalive: true
             });
-            const data = await res.json();
+            const data = await readApiJson(res);
             if (!res.ok) throw new Error(res.status === 401
                 ? 'Sign in to the dashboard to save audio settings.' : data.error || 'Could not save audio settings.');
             for (const key of Object.keys(update)) if (dirtyAudioFields[key] === serials[key]) delete dirtyAudioFields[key];
@@ -444,7 +444,7 @@ async function prepareYouTubeMedia(videoId, itemId, retry = false, sequence = pr
     showPlaybackMessage(`Preparing YouTube ${mediaType}…`, false, true);
     try {
         const res = await fetch(`/api/yt-${mediaType}/${encodeURIComponent(videoId)}/info${retry ? '?retry=1' : ''}`);
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (!stillCurrent()) return;
         if (data.status === 'failed' && data.code === 'YOUTUBE_UNAVAILABLE') {
             preparingYouTube = false;
@@ -461,6 +461,7 @@ async function prepareYouTubeMedia(videoId, itemId, retry = false, sequence = pr
                 Math.max(500, Math.min(5000, Number(data.retryAfterMs) || 1000)));
             return;
         }
+        if (data.status !== 'ready') throw new Error('The server returned an invalid player response. Update and restart the server, then reload the page.');
         if (Number.isFinite(data.duration) && data.duration > 0) trackDuration = data.duration;
         preparingYouTube = false;
         showPlaybackMessage('');
@@ -550,7 +551,7 @@ async function advance(unavailable = null) {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ playbackId, ...(unavailable ? { unavailable } : {}) })
         });
         if (!res.ok) throw new Error(res.status);
-        if (unavailable && !(await res.json()).advanced) {
+        if (unavailable && !(await readApiJson(res)).advanced) {
             skipItemId = null;
             finishedItemId = null;
         }
@@ -567,7 +568,7 @@ async function fetchAndPlay() {
     try {
         const res = await fetch(`/api/channels/${encodeURIComponent(CHANNEL)}/current${VIDEO_ONLY ? '?observe=1' : ''}`);
         if (!res.ok) throw new Error(res.status);
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (sequence !== currentFetchSequence || advancing) return;
         if (!data.current) finishedItemId = null;
         await playItem(data.current, { playback: data.playback });
