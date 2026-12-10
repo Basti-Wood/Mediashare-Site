@@ -2,7 +2,7 @@
 
 const { randomUUID } = require('crypto');
 const { spawn: defaultSpawn } = require('child_process');
-const { createYouTubeLookup } = require('./youtube-metadata');
+const { createYouTubeLookup, placeholderYouTubeVideoId } = require('./youtube-metadata');
 
 function playlistUrl(value) {
     let url;
@@ -109,14 +109,16 @@ function createPlaylistImporter({ spawn = defaultSpawn, lookupVideo = createYouT
                     job.currentTitle = String(entry?.title || '');
                     const unavailable = !/^[A-Za-z0-9_-]{11}$/.test(entry?.id || '')
                         || ['private', 'premium_only', 'subscriber_only', 'needs_auth', 'unavailable'].includes(entry.availability)
-                        || /^\[?(?:private|deleted|unavailable) video\]?$/i.test(String(entry.title || '').trim());
+                        || /^\[?(?:private|deleted|unavailable) video\]?$/i.test(String(entry.title || '').trim())
+                        || placeholderYouTubeVideoId(entry.title);
                     if (!unavailable) {
                         if (!lookups.has(entry.id)) lookups.set(entry.id, lookupVideo(entry.id, { signal: job.controller.signal }));
                         const metadata = await lookups.get(entry.id);
                         if (job.cancelled) return;
-                        if (!metadata.unavailable) checked[index] = {
+                        const title = String(entry.title || metadata.title || '').trim();
+                        if (!metadata.unavailable && title && !placeholderYouTubeVideoId(title)) checked[index] = {
                             url: `https://www.youtube.com/watch?v=${entry.id}`,
-                            title: String(entry.title || metadata.title || `YouTube video (${entry.id})`), platform: 'youtube', addedAt
+                            title, platform: 'youtube', addedAt
                         };
                     }
                     if (!checked[index]) job.skipped++;

@@ -109,13 +109,22 @@ scripts are versioned `api-errors-1`.
 
 ## Playback errors and unavailable videos
 
+Entries whose complete title matches `YouTube video (VIDEO_ID)` are automatically
+ejected from My List and viewer request queues, including old entries and loop
+duplicates. This title rule does not wait for a YouTube download or availability
+check. New single-video additions require a resolved title, and playlist imports
+skip placeholder or untitled entries. Loading an old saved playlist excludes
+these placeholders from its active queue; the original saved snapshot is kept.
+
 Single YouTube links are checked before being added to My List. A confirmed
 missing video is rejected with a clear error. Playlist imports check video IDs
 as well as playlist metadata and omit confirmed missing entries, even if the
 playlist still contains an old title. Checks use a few concurrent metadata
 requests without downloading media; duplicate playable entries keep their order.
 Cancelling an import also cancels pending checks. A timeout, rate limit or
-embedding restriction does not declare a video deleted or remove it from the list.
+embedding restriction does not declare a properly titled existing video deleted.
+If a new single-video link has no resolved title, it is rejected instead of
+creating a placeholder entry; it can be added again when title lookup works.
 
 Confirmed private, removed or unavailable YouTube videos are skipped automatically,
 for both viewer requests and personal songs. A skipped unavailable track is

@@ -1,5 +1,9 @@
 'use strict';
 
+function placeholderYouTubeVideoId(title) {
+    return String(title || '').trim().match(/^YouTube\s+video\s*\(\s*([A-Za-z0-9_-]{11})\s*\)$/i)?.[1] || null;
+}
+
 // oEmbed is a lightweight existence check, not a playback/embedding check.
 // Authentication errors, rate limits and outages leave availability unknown;
 // the downloader can still play those videos or report its own precise error.
@@ -22,4 +26,4 @@ function createYouTubeLookup({ fetch: fetchVideo = globalThis.fetch, timeoutMs =
     };
 }
 
-module.exports = { createYouTubeLookup };
+module.exports = { createYouTubeLookup, placeholderYouTubeVideoId };
