@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { setImmediate: nextTick } = require('node:timers/promises');
+const { setImmediate: nextTick, setTimeout: delay } = require('node:timers/promises');
 const { createTestServer } = require('./helpers/server');
 const { createDownloader } = require('./helpers/downloader');
 
@@ -88,9 +88,10 @@ function frontend(h, file, cookie, options = {}) {
 }
 
 async function until(predicate) {
-    for (let i = 0; i < 1000; i++) {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
         if (predicate()) return;
-        await nextTick();
+        await delay(5);
     }
     throw new Error('Frontend did not reach expected state');
 }
@@ -817,6 +818,20 @@ test('a confirmed private requested video is skipped automatically and the next 
     await until(() => ui.plays.length === 1);
     assert.equal(ui.plays[0], '/api/yt-video/BBBBBBBBBBB');
     assert.equal(ui.audios[0].hidden, false);
+    assert.equal(h.calls.filter(call => call.action === 'removemedia').length, 1);
+});
+
+test('a nonexistent requested video advances automatically using the real server failure response', async t => {
+    const tools = require('./helpers/media-tools').createMediaTools({ downloadFailure: call => call.args.at(-1).endsWith('AAAAAAAAAAA') ? 'This video does not exist.' : null });
+    const h = await setup(t, { cacheSpawn: tools.spawn });
+    h.queues.set('alice', ['A', 'B'].map(id => ({ id, media: 'https://youtu.be/' + id.repeat(11), username: 'viewer' })));
+    await assert.rejects(h.youtubeVideoCache.prepare('AAAAAAAAAAA'), { code: 'YOUTUBE_UNAVAILABLE' });
+    await h.youtubeVideoCache.prepare('BBBBBBBBBBB');
+    const ui = frontend(h, 'overlay.js', undefined, { info: url => fetch(h.base + url) });
+    await ui.ready;
+    await until(() => ui.plays.length === 1);
+    assert.deepEqual(ui.plays, ['/api/yt-video/BBBBBBBBBBB']);
+    assert.equal(h.queues.get('alice')[0].id, 'B');
     assert.equal(h.calls.filter(call => call.action === 'removemedia').length, 1);
 });
 

@@ -77,7 +77,8 @@ async function createTestServer(options = {}) {
         async fetch(rawUrl, init = {}) {
             const url = new URL(rawUrl);
             if (url.hostname === 'www.youtube.com' && url.pathname === '/oembed')
-                return { ok: true, json: async () => ({ title: new URL(url.searchParams.get('url')).searchParams.get('v') }) };
+                return options.youtubeLookup ? options.youtubeLookup(url, init)
+                    : { ok: true, status: 200, json: async () => ({ title: new URL(url.searchParams.get('url')).searchParams.get('v') }) };
             if (url.hostname !== 'api.bastiwood.com') throw new Error(`Unexpected external request: ${url}`);
             const [action, channel, username, media] = url.pathname.slice(1).split('/').map(decodeURIComponent);
             const queue = queues.get(channel) || [];

@@ -2,6 +2,7 @@
 
 const { randomUUID } = require('crypto');
 const { spawn: defaultSpawn } = require('child_process');
+const { createYouTubeLookup } = require('./youtube-metadata');
 
 function playlistUrl(value) {
     let url;
@@ -22,7 +23,7 @@ function safeSegment(value) {
     return segment;
 }
 
-function createPlaylistImporter({ spawn = defaultSpawn, onSave, onChange = () => {} }) {
+function createPlaylistImporter({ spawn = defaultSpawn, lookupVideo = createYouTubeLookup(), onSave, onChange = () => {} }) {
     const jobs = new Map();
 
     function view(job) {
@@ -96,20 +97,36 @@ function createPlaylistImporter({ spawn = defaultSpawn, onSave, onChange = () =>
             job.title = String(metadata.title || 'YouTube playlist');
             job.total = entries.length;
             const addedAt = new Date().toISOString();
-            const items = [];
-            for (const entry of entries) {
-                if (!/^[A-Za-z0-9_-]{11}$/.test(entry?.id || '')
-                    || ['private', 'premium_only', 'subscriber_only', 'needs_auth'].includes(entry.availability)
-                    || ['[Private video]', '[Deleted video]', 'Private video', 'Deleted video'].includes(entry.title)) {
-                    job.skipped++;
-                } else {
-                    items.push({ url: `https://www.youtube.com/watch?v=${entry.id}`,
-                        title: String(entry.title || `YouTube video (${entry.id})`), platform: 'youtube', addedAt });
+            const checked = new Array(entries.length);
+            const lookups = new Map();
+            let cursor = 0;
+            // Flat playlist metadata can retain a title for a deleted video.
+            // Check a few IDs at a time, keeping duplicates and original order.
+            await Promise.all(Array.from({ length: Math.min(4, entries.length) }, async () => {
+                while (!job.cancelled && cursor < entries.length) {
+                    const index = cursor++;
+                    const entry = entries[index];
+                    job.currentTitle = String(entry?.title || '');
+                    const unavailable = !/^[A-Za-z0-9_-]{11}$/.test(entry?.id || '')
+                        || ['private', 'premium_only', 'subscriber_only', 'needs_auth', 'unavailable'].includes(entry.availability)
+                        || /^\[?(?:private|deleted|unavailable) video\]?$/i.test(String(entry.title || '').trim());
+                    if (!unavailable) {
+                        if (!lookups.has(entry.id)) lookups.set(entry.id, lookupVideo(entry.id, { signal: job.controller.signal }));
+                        const metadata = await lookups.get(entry.id);
+                        if (job.cancelled) return;
+                        if (!metadata.unavailable) checked[index] = {
+                            url: `https://www.youtube.com/watch?v=${entry.id}`,
+                            title: String(entry.title || metadata.title || `YouTube video (${entry.id})`), platform: 'youtube', addedAt
+                        };
+                    }
+                    if (!checked[index]) job.skipped++;
+                    job.processed++;
+                    publish(job);
                 }
-            }
-            job.processed = entries.length;
-            if (!items.length) throw new Error('This playlist has no available songs. Your music list was kept.');
+            }));
             if (job.cancelled) return;
+            const items = checked.filter(Boolean);
+            if (!items.length) throw new Error('This playlist has no available songs. Your music list was kept.');
             const committed = await onSave(job.channel, {
                 id: job.playlistId, url: job.url, title: job.title, items, savedAt: addedAt
             }, () => job.cancelled);
@@ -143,7 +160,7 @@ function createPlaylistImporter({ spawn = defaultSpawn, onSave, onChange = () =>
                 id: randomUUID(), channel, playlistId: source.id, url: source.url, title: 'YouTube playlist',
                 status: 'running', total: null, processed: 0, saved: 0, skipped: 0, failed: 0,
                 currentTitle: '', error: null, warnings: [], startedAt: new Date().toISOString(), finishedAt: null,
-                cancelled: false, child: null
+                cancelled: false, child: null, controller: new AbortController()
             };
             jobs.set(channel, job);
             publish(job);
@@ -159,6 +176,7 @@ function createPlaylistImporter({ spawn = defaultSpawn, onSave, onChange = () =>
                 throw Object.assign(new Error('Import not found.'), { status: 404 });
             if (job.status === 'running' && !job.cancelled) {
                 job.cancelled = true;
+                job.controller.abort();
                 const child = job.child;
                 if (child) {
                     child.kill('SIGTERM');
