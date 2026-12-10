@@ -15,6 +15,7 @@ const { createPlaylistImporter } = require('./playlist-imports');
 const { createMusicLibrary } = require('./music-library');
 const { createAudioSettings } = require('./audio-settings');
 const { createYouTubeCache } = require('./youtube-cache');
+const { createYouTubeLookup } = require('./youtube-metadata');
 const { upcomingMedia } = require('./prefetch-queue');
 const { createPlaybackClock } = require('./playback-clock');
 const { createStreamDeckTokens, createStreamDeckCommands } = require('./streamdeck');
@@ -366,16 +367,7 @@ function parseYouTubePlaylistId(url) {
     return id;
 }
 
-async function resolveYouTubeVideoTitle(videoId) {
-    try {
-        const r = await fetch(
-            `https://www.youtube.com/oembed?url=${encodeURIComponent('https://www.youtube.com/watch?v=' + videoId)}&format=json`
-        );
-        if (!r.ok) return null;
-        const d = await r.json();
-        return d.title || null;
-    } catch { return null; }
-}
+const lookupYouTubeVideo = createYouTubeLookup({ fetch });
 
 
 // ── Middleware ────────────────────────────────────────────────────────────────
@@ -570,7 +562,10 @@ app.post('/api/mylist/:owner/add', requireAuth, async (req, res) => {
     }
     const videoId = parseYouTubeVideoId(rawUrl);
     if (videoId) {
-        const title = await resolveYouTubeVideoTitle(videoId) || `YouTube video (${videoId})`;
+        const metadata = await lookupYouTubeVideo(videoId);
+        if (metadata.unavailable)
+            return res.status(422).json({ error: 'This YouTube video does not exist or is no longer available.', code: 'YOUTUBE_UNAVAILABLE' });
+        const title = metadata.title || `YouTube video (${videoId})`;
         added.push({ url: rawUrl, title, platform: 'youtube', addedAt: now });
     } else if (rawUrl.includes('spotify.com')) {
         added.push({ url: rawUrl, title: 'Spotify Track', platform: 'spotify', addedAt: now });
@@ -1052,6 +1047,7 @@ async function loadSavedPlaylist(channel, playlist, cancelled = () => false, sav
 
 const playlistImporter = createPlaylistImporter({
     spawn,
+    lookupVideo: lookupYouTubeVideo,
     onSave: (channel, playlist, cancelled) => loadSavedPlaylist(channel, playlist, cancelled, true),
     onChange: (channel, job) => io.to(`ch:${channel}`).emit('local:import:update', { channel, job })
 });

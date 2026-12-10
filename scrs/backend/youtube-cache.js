@@ -21,9 +21,10 @@ function publicFailure(err) {
     if (err.code === 'ENOENT') return error('DEPENDENCY_MISSING', 'The server is missing a media tool. Rebuild the Docker image to install yt-dlp, ffmpeg and ffprobe.');
     if (err.code && err.status) return err;
     const detail = String(err.message || err);
-    if (/private video|video (is )?unavailable|this video is not available|has been removed|copyright|members.only|age.restricted/i.test(detail))
-        return error('YOUTUBE_UNAVAILABLE', 'This YouTube video is private, removed or unavailable.');
     if (/429|too many requests/i.test(detail)) return error('YOUTUBE_RATE_LIMIT', 'YouTube is rate-limiting this server. Wait a little and retry.');
+    if (/confirm.*bot|HTTP Error 403/i.test(detail)) return error('YOUTUBE_ACCESS', 'YouTube refused this download. Retry later or skip this song.');
+    if (/private video|video (is )?unavailable|(?:this )?video (?:is (?:not|no longer) available|(?:does not|doesn't) exist|(?:has been|was|is) deleted)|has been removed|copyright|members.only|age.restricted/i.test(detail))
+        return error('YOUTUBE_UNAVAILABLE', 'This YouTube video is private, removed or unavailable.');
     if (/sign in|confirm.*bot|403/i.test(detail)) return error('YOUTUBE_ACCESS', 'YouTube refused this download. Retry later or skip this song.');
     if (/max.*file.*size|larger than|too large/i.test(detail)) return error('MEDIA_TOO_LARGE', 'This video exceeds the temporary media cache limit.');
     if (/does not pass filter|is_live/i.test(detail)) return error('LIVE_STREAM', 'Live streams cannot be prepared as complete temporary songs.');

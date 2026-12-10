@@ -102,6 +102,14 @@ scripts are versioned `sync-player-1`.
 
 ## Playback errors and unavailable videos
 
+Single YouTube links are checked before being added to My List. A confirmed
+missing video is rejected with a clear error. Playlist imports check video IDs
+as well as playlist metadata and omit confirmed missing entries, even if the
+playlist still contains an old title. Checks use a few concurrent metadata
+requests without downloading media; duplicate playable entries keep their order.
+Cancelling an import also cancels pending checks. A timeout, rate limit or
+embedding restriction does not declare a video deleted or remove it from the list.
+
 Confirmed private, removed or unavailable YouTube videos are skipped automatically,
 for both viewer requests and personal songs. A skipped unavailable track is
 retired from the active personal queue so Loop cannot get stuck repeating it;

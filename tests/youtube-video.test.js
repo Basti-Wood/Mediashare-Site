@@ -83,6 +83,43 @@ test('simultaneous private-video skips remove exactly one current request', asyn
     assert.equal(h.calls.filter(call => call.action === 'removemedia').length, 1);
 });
 
+test('nonexistent and deleted video errors allow a verified skip without retrying download formats', async t => {
+    for (const message of ['This video does not exist.', 'Video has been deleted.', 'This video is no longer available.']) {
+        await t.test(message, async t => {
+            const { h, tools } = await setup(t, { downloadFailure: call => call.args.at(-1).endsWith(A) ? message : null });
+            h.queues.set('alice', [viewer(A), viewer(B)]);
+            const current = (await h.request('/api/channels/alice/current')).data.current;
+            await assert.rejects(h.youtubeVideoCache.prepare(A), { code: 'YOUTUBE_UNAVAILABLE' });
+            const result = await h.request('/api/channels/alice/next', { method: 'POST', body: {
+                playbackId: current._playbackId, unavailable: { mediaType: 'video', videoId: A }
+            } });
+            assert.equal(result.data.advanced, true);
+            assert.equal(h.queues.get('alice')[0].id, B);
+            assert.equal(tools.calls.filter(call => call.command === 'yt-dlp' && call.args.at(-1).endsWith(A)).length, 1);
+        });
+    }
+});
+
+test('generic unavailable text with a bot check or rate limit keeps the current video queued', async t => {
+    for (const [message, code] of [
+        ["Video unavailable. Sign in to confirm you're not a bot.", 'YOUTUBE_ACCESS'],
+        ['Video unavailable. HTTP Error 429: Too many requests', 'YOUTUBE_RATE_LIMIT'],
+        ['Video unavailable. HTTP Error 403: Forbidden', 'YOUTUBE_ACCESS']
+    ]) {
+        await t.test(message, async t => {
+            const { h } = await setup(t, { downloadFailure: message });
+            h.queues.set('alice', [viewer(A), viewer(B)]);
+            const current = (await h.request('/api/channels/alice/current')).data.current;
+            await assert.rejects(h.youtubeVideoCache.prepare(A), { code });
+            const result = await h.request('/api/channels/alice/next', { method: 'POST', body: {
+                playbackId: current._playbackId, unavailable: { mediaType: 'video', videoId: A }
+            } });
+            assert.equal(result.data.advanced, false);
+            assert.equal(h.queues.get('alice')[0].id, A);
+        });
+    }
+});
+
 test('automatic skip requires the matching playback, media type, video ID and confirmed unavailable failure', async t => {
     const { h } = await setup(t, { downloadFailure: 'HTTP Error 429: Too many requests' });
     h.queues.set('alice', [viewer(A), viewer(B)]);
