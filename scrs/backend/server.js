@@ -16,7 +16,7 @@ const { createPlaylistImporter } = require('./playlist-imports');
 const { createMusicLibrary } = require('./music-library');
 const { createAudioSettings } = require('./audio-settings');
 const { createYouTubeCache } = require('./youtube-cache');
-const { createYouTubeLookup } = require('./youtube-metadata');
+const { createYouTubeLookup, placeholderYouTubeVideoId } = require('./youtube-metadata');
 const { upcomingMedia } = require('./prefetch-queue');
 const { createPlaybackClock } = require('./playback-clock');
 const { createStreamDeckTokens, createStreamDeckCommands } = require('./streamdeck');
@@ -312,7 +312,19 @@ function getMode(channel) {
 
 // Keep loadChannelMyList / saveChannelMyList as thin wrappers so existing call-sites stay untouched
 function loadChannelMyList(channel) { return { items: getMyList(channel) }; }
-function saveChannelMyList(channel, data) { musicLibrary.setQueue(channel, data.items || []); }
+function saveChannelMyList(channel, data) {
+    data.items = (data.items || []).filter(item => !placeholderYouTubeVideoId(item.title || item.song_name));
+    musicLibrary.setQueue(channel, data.items);
+}
+
+function prunePlaceholderMyList(channel) {
+    const data = loadChannelMyList(channel);
+    if (!data.items.some(item => placeholderYouTubeVideoId(item.title || item.song_name))) return;
+    const playing = promotedMyListByChannel.get(channel);
+    if (playing && placeholderYouTubeVideoId(playing.title || playing.song_name)) retiredMyListSongs.add(playing);
+    saveChannelMyList(channel, data);
+    io.to(`ch:${channel}`).emit('queue:update', { channel });
+}
 
 function clearChannelMyList(channel) {
     const playing = promotedMyListByChannel.get(channel);
@@ -486,18 +498,20 @@ app.get('/api/auth/me', requireAuth, (req, res) => {
 app.get('/api/media/:owner', requireAuth, async (req, res) => {
     if (!hasAccess(req.session.user, req.params.owner))
         return res.status(403).json({ error: 'Access denied.' });
-    try {
-        const data = await bastiGet(`/getallmedia/${req.params.owner}`);
-        const media = Array.isArray(data.media) ? data.media : [];
-        // Keep the currently-playing item (index 0) even if it's an owner song so
-        // Now Playing can show it; drop owner songs from the rest of the list.
-        const cleaned = media.filter((item, i) =>
-            i === 0 || !isOwnerSong(item, req.params.owner)
-        );
-        res.json({ ...data, media: cleaned.map(item => decorateOwnerSong(req.params.owner, item)) });
-    } catch {
-        res.status(502).json({ error: 'Could not reach api.bastiwood.com' });
-    }
+    return withPlaybackLock(req.params.owner, async () => {
+        try {
+            const data = await bastiGet(`/getallmedia/${req.params.owner}`);
+            const media = await prunePlaceholderMedia(req.params.owner, Array.isArray(data.media) ? data.media : []);
+            // Keep the currently-playing item (index 0) even if it's an owner song so
+            // Now Playing can show it; drop owner songs from the rest of the list.
+            const cleaned = media.filter((item, i) =>
+                i === 0 || !isOwnerSong(item, req.params.owner)
+            );
+            res.json({ ...data, media: cleaned.map(item => decorateOwnerSong(req.params.owner, item)) });
+        } catch {
+            res.status(502).json({ error: 'Could not reach api.bastiwood.com' });
+        }
+    });
 });
 
 // Remove a media item by index (dashboard X button)
@@ -548,6 +562,7 @@ async function pushOwnerSongToBasti(channel, item) {
 app.get('/api/mylist/:owner', requireAuth, (req, res) => {
     if (!hasAccess(req.session.user, req.params.owner))
         return res.status(403).json({ error: 'Access denied.' });
+    prunePlaceholderMyList(req.params.owner);
     res.json(loadChannelMyList(req.params.owner));
 });
 
@@ -576,7 +591,9 @@ app.post('/api/mylist/:owner/add', requireAuth, async (req, res) => {
         const metadata = await lookupYouTubeVideo(videoId);
         if (metadata.unavailable)
             return res.status(422).json({ error: 'This YouTube video does not exist or is no longer available.', code: 'YOUTUBE_UNAVAILABLE' });
-        const title = metadata.title || `YouTube video (${videoId})`;
+        const title = metadata.title?.trim();
+        if (!title || placeholderYouTubeVideoId(title))
+            return res.status(422).json({ error: 'YouTube videos without a resolved title are not added to the list.', code: 'YOUTUBE_PLACEHOLDER_TITLE' });
         added.push({ url: rawUrl, title, platform: 'youtube', addedAt: now });
     } else if (rawUrl.includes('spotify.com')) {
         added.push({ url: rawUrl, title: 'Spotify Track', platform: 'spotify', addedAt: now });
@@ -823,7 +840,9 @@ app.post('/api/channels/:ch/playback/seek', requireAuth, (req, res) => {
 // several players polling one song do not repeat external metadata requests.
 const playbackAvailability = new Map();
 async function unavailableYouTubeId(item, mediaType) {
+    const placeholder = placeholderYouTubeVideoId(item?.song_name || item?.title);
     const id = parseYouTubeVideoId(item?.url || item?.media || '');
+    if (placeholder) return id || placeholder;
     if (!id) return null;
     const cachedFailure = youtubeMediaCaches[mediaType].status(id);
     if (cachedFailure.status === 'failed' && cachedFailure.code === 'YOUTUBE_UNAVAILABLE') return id;
@@ -864,6 +883,28 @@ async function consumePlaybackHead(ch, unavailableVideoId = null) {
     return { success: true, advanced: true };
 }
 
+// Call under the playback lock. Remove from the tail so queue indexes remain
+// correct; verify each entry again in case the external queue changed meanwhile.
+async function prunePlaceholderMedia(channel, media) {
+    let changed = false;
+    let latestMedia = media;
+    for (let index = media.length - 1; index >= 0; index--) {
+        const item = decorateOwnerSong(channel, media[index]);
+        const placeholder = placeholderYouTubeVideoId(item?.song_name || item?.title);
+        if (!placeholder) continue;
+        const latest = await bastiGet(`/getallmedia/${encodeURIComponent(channel)}`);
+        latestMedia = Array.isArray(latest.media) ? latest.media : [];
+        if (songIdentity(latestMedia[index]) !== songIdentity(media[index])) continue;
+        if (index === 0) await consumePlaybackHead(channel, parseYouTubeVideoId(item.url || item.media || '') || placeholder);
+        else await bastiPost(`/removemedia/${encodeURIComponent(channel)}/${index}`);
+        changed = true;
+    }
+    if (!changed) return latestMedia;
+    io.to(`ch:${channel}`).emit('queue:update', { channel });
+    const latest = await bastiGet(`/getallmedia/${encodeURIComponent(channel)}`);
+    return Array.isArray(latest.media) ? latest.media : [];
+}
+
 // Get the current (first) item — respects play mode.
 // For 'mylist'/'switch' sources, owner songs are routed THROUGH the Basti queue
 // (front row) so they appear in the top slot for the Twitch bot. We push the
@@ -880,6 +921,11 @@ app.get('/api/channels/:ch/current', async (req, res) => {
                 media = Array.isArray(data.media) ? data.media : [];
             } catch {
                 return res.status(502).json({ error: 'Could not reach api.bastiwood.com' });
+            }
+
+            if (req.query.observe !== '1') {
+                prunePlaceholderMyList(ch);
+                media = await prunePlaceholderMedia(ch, media);
             }
 
             // Discard confirmed missing songs before sending them to a player,
@@ -925,7 +971,7 @@ app.get('/api/channels/:ch/current', async (req, res) => {
                 }
 
                 if (req.query.observe !== '1') {
-                    const unavailable = await unavailableYouTubeId(media[0], isOwnerSong(media[0], ch) ? 'audio' : 'video');
+                    const unavailable = await unavailableYouTubeId(decorateOwnerSong(ch, media[0]), isOwnerSong(media[0], ch) ? 'audio' : 'video');
                     if (unavailable) {
                         const latest = await bastiGet(`/getallmedia/${encodeURIComponent(ch)}`);
                         const latestMedia = Array.isArray(latest.media) ? latest.media : [];
@@ -1151,7 +1197,7 @@ app.post('/api/local/:channel/playlists/:id/load', requireAuth, async (req, res)
     if (!playlist) return res.status(404).json({ error: 'Saved playlist not found.' });
     try {
         await loadSavedPlaylist(channel, playlist);
-        res.json({ success: true, total: playlist.items.length });
+        res.json({ success: true, total: playlist.items.filter(item => !placeholderYouTubeVideoId(item.title || item.song_name)).length });
     } catch {
         res.status(502).json({ error: 'Could not load the playlist. Your music list was kept.' });
     }

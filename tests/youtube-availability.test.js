@@ -40,17 +40,19 @@ test('missing single videos are rejected before reaching the personal list or do
     assert.equal((await h.list())[0].title, 'Available song');
 });
 
-test('embedding restrictions, rate limits, outages and unreadable metadata do not discard valid videos', async t => {
+test('new videos without resolved titles are rejected instead of creating placeholder entries', async t => {
     let status;
     const h = await setup(t, { youtubeLookup: async () => {
         if (status === 'network') throw new Error('Connection reset');
         if (status === 'json') return { ok: true, status: 200, json: async () => { throw new Error('Invalid JSON'); } };
         return response(status);
     } });
-    for (status of [401, 403, 429, 503, 'network', 'json']) assert.equal((await h.add(A)).status, 200);
-    const items = await h.list();
-    assert.equal(items.length, 6);
-    assert.ok(items.every(item => item.title === `YouTube video (${A})`));
+    for (status of [401, 403, 429, 503, 'network', 'json']) {
+        const result = await h.add(A);
+        assert.equal(result.status, 422);
+        assert.equal(result.data.code, 'YOUTUBE_PLACEHOLDER_TITLE');
+    }
+    assert.deepEqual(await h.list(), []);
 });
 
 test('an unresponsive metadata request times out without declaring the video unavailable', async () => {
