@@ -19,7 +19,7 @@ document.getElementById('login-form').addEventListener('submit', async function 
             body:    JSON.stringify({ username, password, rememberMe })
         });
 
-        const data = await response.json();
+        const data = await readApiJson(response);
 
         if (response.ok) {
             window.location.href = '/HTML/main.html';
@@ -27,8 +27,8 @@ document.getElementById('login-form').addEventListener('submit', async function 
             msgEl.textContent = data.error || 'Invalid username or password.';
             msgEl.className   = 'help is-danger';
         }
-    } catch {
-        msgEl.textContent = 'Could not reach the server. Please try again.';
+    } catch (error) {
+        msgEl.textContent = error.code === 'API_RESPONSE_INVALID' ? error.message : 'Could not reach the server. Please try again.';
         msgEl.className   = 'help is-danger';
     } finally {
         btn.classList.remove('is-loading');

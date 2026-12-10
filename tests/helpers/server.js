@@ -53,7 +53,7 @@ async function createTestServer(options = {}) {
                 ...fs,
                 readFileSync(file, ...args) {
                     if (String(file).endsWith(`${path.sep}conf${path.sep}accounts.json`))
-                        return JSON.stringify({ accounts });
+                        return options.accountsBytes || JSON.stringify({ accounts });
                     return fs.readFileSync(file, ...args);
                 }
             };

@@ -58,6 +58,13 @@ After installing this update, sign in once to create the new remembered cookie.
 Session data is excluded from Git and Docker builds and blocked from direct web
 downloads.
 
+Accounts are read from `conf/accounts.json` at each login. Save this file as
+**UTF-8** (a UTF-8 BOM is also accepted). Windows-1252/ANSI files containing
+characters such as `ä` are rejected with an encoding message instead of silently
+changing the password. Sign in with the exact, case-sensitive `username`; the
+`channel` can be different and identifies the media queue. `access_accounts`
+grants access to other queues and does not change the login name.
+
 ## Loop and shuffle
 
 The **Loop My List: On/Off** and **Shuffle My List** buttons sit directly below
@@ -98,7 +105,7 @@ known filename for the current song.
 Metadata lookup and temporary YouTube downloads use `yt-dlp`; `ffmpeg` normalizes
 uploaded MP3s and prepared audio. `ffprobe` checks the downloaded and normalized
 files. The Docker image includes these tools and Node 24. Refresh the dashboard and OBS browser source after updating; both
-scripts are versioned `sync-player-1`.
+scripts are versioned `api-errors-1`.
 
 ## Playback errors and unavailable videos
 
@@ -113,11 +120,29 @@ embedding restriction does not declare a video deleted or remove it from the lis
 Confirmed private, removed or unavailable YouTube videos are skipped automatically,
 for both viewer requests and personal songs. A skipped unavailable track is
 retired from the active personal queue so Loop cannot get stuck repeating it;
-saved playlist snapshots remain available. The server verifies the current
-playback ID and the actual download failure before advancing, so simultaneous
-players cannot skip an extra song. Network errors, rate limits, missing server
+saved playlist snapshots remain available. Player-triggered skips verify the
+current playback ID and the actual download failure, so simultaneous players
+cannot skip an extra song. Network errors, rate limits, missing server
 tools and autoplay permission failures keep the current song queued and show
 **Play / Retry** and **Skip this song**.
+
+The server also checks existing queue heads before returning them to a player,
+so links saved before import validation was added are covered. Confirmed missing
+My List entries are removed before promotion, including loop duplicates. Read-only
+video observers never change the queue. Availability checks are shared briefly
+between polling players; unknown or temporary failures keep the song queued.
+
+An HTML response from a proxy or a missing API route now reports an actionable
+HTTP error rather than `Unexpected token '<'`. It is not proof that a video was
+deleted, so it never removes a valid request. If this happens after updating,
+restart the Node container and refresh the dashboard and OBS source. Compare
+`/api/yt-audio/invalid/info` locally and through your public URL: the application
+returns HTTP 400 with a small JSON error. A public HTML response while localhost
+returns JSON points to proxy routing, caching or an access page.
+
+The whole `data/` directory is excluded from the build context, including
+private session directories and media caches. Compose still mounts `./data`
+at runtime; rebuilding does not delete the persisted files.
 
 ## Temporary YouTube media and preloading
 

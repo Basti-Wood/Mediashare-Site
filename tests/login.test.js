@@ -138,6 +138,32 @@ test('invalid remember-me values and bad credentials create no login cookie', as
     assert.equal(bad.setCookie, null);
 });
 
+test('a username distinct from its channel and a UTF-8 password can sign in and access shared channels', async t => {
+    const accounts = [
+        { username: 'Basti', password: 'test-only', channel: 'basti_wood', access_accounts: ['SpaeherMod'] },
+        { username: 'SpaeherMod', password: 'test-pässword!', channel: 'tuubaa', access_accounts: ['Basti'] }
+    ];
+    const bytes = Buffer.from('\uFEFF' + JSON.stringify({ accounts }), 'utf8');
+    const h = await createTestServer({ accounts, accountsBytes: bytes });
+    t.after(() => h.close());
+    const login = await h.request('/api/auth/login', { method: 'POST', body: { username: 'SpaeherMod', password: 'test-pässword!' } });
+    assert.equal(login.status, 200);
+    assert.equal(login.data.user.channel, 'tuubaa');
+    for (const channel of ['tuubaa', 'basti_wood'])
+        assert.equal((await h.request('/api/mylist/' + channel, { cookie: login.cookie })).status, 200);
+});
+
+test('a Windows-1252 accounts file reports its encoding instead of silently corrupting the password', async t => {
+    const accounts = [{ username: 'TestUser', password: 'pässword', channel: 'alice', access_accounts: [] }];
+    const h = await createTestServer({ accounts, accountsBytes: Buffer.from(JSON.stringify({ accounts }), 'latin1') });
+    t.after(() => h.close());
+    const login = await h.request('/api/auth/login', { method: 'POST', body: { username: 'TestUser', password: 'pässword' } });
+    assert.equal(login.status, 500);
+    assert.match(login.data.error, /UTF-8.*Windows-1252/);
+    assert.equal(login.data.error.includes('pässword'), false);
+    assert.equal(login.setCookie, null);
+});
+
 function loginPage(responder, remember = true) {
     const elements = new Map();
     const requests = [];
@@ -150,13 +176,15 @@ function loginPage(responder, remember = true) {
         return elements.get(id);
     }
     const location = { href: '', replace(url) { this.href = url; } };
-    const ready = vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../src/login.js'), 'utf8'), {
+    const context = vm.createContext({
         document: { getElementById: element }, window: { location },
         fetch: async (url, options = {}) => {
             requests.push({ url, options });
             return responder(url, options);
         }
     });
+    vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../scrs/frontend/api.js'), 'utf8'), context);
+    const ready = vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../src/login.js'), 'utf8'), context);
     return { ready, elements, requests, location };
 }
 
@@ -175,4 +203,15 @@ test('the login form sends the selected remember-me choice and remains usable wi
     const request = page.requests.find(request => request.url === '/api/auth/login');
     assert.equal(JSON.parse(request.options.body).rememberMe, false);
     assert.equal(page.location.href, '/HTML/main.html');
+});
+
+test('an HTML login response reports the proxy error without a raw JSON parser exception', async () => {
+    const page = loginPage(async url => url === '/api/auth/me' ? { ok: false }
+        : new Response('<!DOCTYPE html><title>Proxy failure</title>', { status: 502, headers: { 'Content-Type': 'text/html' } }));
+    await page.ready;
+    await page.elements.get('login-form').submit({ preventDefault() {} });
+    assert.equal(page.location.href, '');
+    assert.match(page.elements.get('login-message').textContent, /server is unavailable.*502/);
+    assert.equal(page.elements.get('login-message').textContent.includes('Unexpected token'), false);
+    assert.equal(page.elements.get('login-btn').disabled, false);
 });

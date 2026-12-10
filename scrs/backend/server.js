@@ -8,6 +8,7 @@ const path     = require('path');
 const fs       = require('fs');
 const { randomUUID, createHmac } = require('crypto');
 const { spawn } = require('child_process');
+const { TextDecoder } = require('util');
 const multer   = require('multer');
 const WebSocket = require('ws');
 const { Server } = require('socket.io');
@@ -233,9 +234,18 @@ function isOwnerSong(item, channel) {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 function loadAccounts() {
-    const raw = fs.readFileSync(path.join(__dirname, '../..', 'conf', 'accounts.json'), 'utf8');
-    return JSON.parse(raw).accounts;
+    const bytes = fs.readFileSync(path.join(__dirname, '../..', 'conf', 'accounts.json'));
+    let raw;
+    try { raw = typeof bytes === 'string' ? bytes : new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+    catch {
+        throw Object.assign(new Error('Cannot read accounts: save conf/accounts.json as UTF-8, not Windows-1252/ANSI.'), { code: 'ACCOUNTS_ENCODING' });
+    }
+    const accounts = JSON.parse(raw.replace(/^\uFEFF/, '')).accounts;
+    if (!Array.isArray(accounts)) throw new Error('Invalid accounts configuration.');
+    return accounts;
 }
+
+function accountsReadError(err) { return err.code === 'ACCOUNTS_ENCODING' ? err.message : 'Cannot read accounts.'; }
 
 function getAccountIdentifier(account) {
     return account?.channel || account?.username;
@@ -383,6 +393,7 @@ app.use((req, res, next) => {
     next();
 });
 
+app.use('/api', (_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
 app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
 
@@ -405,7 +416,7 @@ function requireAuth(req, res, next) {
     if (!req.session.user) return res.status(401).json({ error: 'Not logged in.' });
     let accounts;
     try { accounts = loadAccounts(); }
-    catch { return res.status(503).json({ error: 'Cannot read accounts.' }); }
+    catch (err) { return res.status(503).json({ error: accountsReadError(err) }); }
     const account = accounts.find(a => a.username === req.session.user.username);
     if (!account || req.session.authVersion !== authenticationVersion(account)) {
         return req.session.destroy(() => {
@@ -439,7 +450,7 @@ app.post('/api/auth/login', (req, res) => {
 
     let accounts;
     try { accounts = loadAccounts(); }
-    catch { return res.status(500).json({ error: 'Cannot read accounts.' }); }
+    catch (err) { return res.status(500).json({ error: accountsReadError(err) }); }
 
     const account = accounts.find(a => a.username === username && a.password === password);
     if (!account) return res.status(401).json({ error: 'Invalid username or password.' });
@@ -808,6 +819,51 @@ app.post('/api/channels/:ch/playback/seek', requireAuth, (req, res) => {
     catch (err) { res.status(err.status || 500).json({ error: err.status ? err.message : 'Could not seek playback.' }); }
 });
 
+// Recheck existing queues as well as new imports. Results are shared briefly so
+// several players polling one song do not repeat external metadata requests.
+const playbackAvailability = new Map();
+async function unavailableYouTubeId(item, mediaType) {
+    const id = parseYouTubeVideoId(item?.url || item?.media || '');
+    if (!id) return null;
+    const cachedFailure = youtubeMediaCaches[mediaType].status(id);
+    if (cachedFailure.status === 'failed' && cachedFailure.code === 'YOUTUBE_UNAVAILABLE') return id;
+    let check = playbackAvailability.get(id);
+    if (!check || check.expires <= Date.now()) {
+        check = { expires: Date.now() + 60000, result: lookupYouTubeVideo(id) };
+        playbackAvailability.delete(id);
+        playbackAvailability.set(id, check);
+        if (playbackAvailability.size > 512) playbackAvailability.delete(playbackAvailability.keys().next().value);
+    }
+    return (await check.result).unavailable ? id : null;
+}
+
+function retireUnavailableMyListVideo(channel, videoId) {
+    const playing = promotedMyListByChannel.get(channel);
+    if (playing && parseYouTubeVideoId(playing.url || playing.media || '') === videoId) retiredMyListSongs.add(playing);
+    const data = loadChannelMyList(channel);
+    data.items = data.items.filter(item => parseYouTubeVideoId(item.url || item.media || '') !== videoId);
+    saveChannelMyList(channel, data);
+}
+
+// Call only while holding the channel playback lock.
+async function consumePlaybackHead(ch, unavailableVideoId = null) {
+    await bastiPost(`/removemedia/${encodeURIComponent(ch)}/0`);
+    // Invalidate before disk writes so a duplicate finish cannot consume the
+    // successor even if saving the personal queue fails.
+    personalListWaitByChannel.delete(ch);
+    playbackByChannel.delete(ch);
+    playbackClock.clear(ch);
+    if (unavailableVideoId) retireUnavailableMyListVideo(ch, unavailableVideoId);
+    promotedMyListByChannel.delete(ch);
+    const modeData = loadChannelMode(ch);
+    if (modeData.mode === 'switch') {
+        modeData.switchTurn = modeData.switchTurn === 'mylist' ? 'requests' : 'mylist';
+        saveChannelMode(ch, modeData);
+    }
+    io.to(`ch:${ch}`).emit('queue:update', { channel: ch });
+    return { success: true, advanced: true };
+}
+
 // Get the current (first) item — respects play mode.
 // For 'mylist'/'switch' sources, owner songs are routed THROUGH the Basti queue
 // (front row) so they appear in the top slot for the Twitch bot. We push the
@@ -816,8 +872,6 @@ app.get('/api/channels/:ch/current', async (req, res) => {
     const ch = req.params.ch;
     return withPlaybackLock(ch, async () => {
         const modeData = loadChannelMode(ch);
-        const { mode } = modeData;
-        const effectiveSource = mode === 'switch' ? modeData.switchTurn : mode;
 
         try {
             let media = [];
@@ -828,34 +882,60 @@ app.get('/api/channels/:ch/current', async (req, res) => {
                 return res.status(502).json({ error: 'Could not reach api.bastiwood.com' });
             }
 
-            const topIsOwner = isOwnerSong(media[0], ch);
-            if (!topIsOwner) promotedMyListByChannel.delete(ch);
+            // Discard confirmed missing songs before sending them to a player,
+            // including old saved entries that predate import validation.
+            for (let checked = 0; ; checked++) {
+                if (checked === 20) return res.status(202).json({ current: null, playback: null });
+                const { mode } = modeData;
+                const effectiveSource = mode === 'switch' ? modeData.switchTurn : mode;
+                const topIsOwner = isOwnerSong(media[0], ch);
+                if (!topIsOwner) promotedMyListByChannel.delete(ch);
 
-            // Viewer-request songs available right now = anything in the Basti queue
-            // that isn't an owner (My List) song.
-            const hasViewerSong = media.some(item => !isOwnerSong(item, ch));
-            const hasMyListSong = loadChannelMyList(ch).items.length > 0;
+                // Viewer-request songs available right now = anything in the Basti queue
+                // that isn't an owner (My List) song.
+                const hasViewerSong = media.some(item => !isOwnerSong(item, ch));
+                const hasMyListSong = loadChannelMyList(ch).items.length > 0;
 
-            // Decide whether to promote a My List song into Basti's front row now:
-            //  - 'mylist' mode : always prefer My List.
-            //  - 'switch' mode : when it's My List's turn (effectiveSource === 'mylist').
-            //  - ANY mode      : automatic fallback — if there's no viewer song to
-            //                    play but a personal-list song exists, promote it so
-            //                    the overlay never dead-ends on an empty viewer list.
-            const waitingFor = personalListWaitByChannel.get(ch);
-            const waitingForCurrent = waitingFor && waitingFor === songIdentity(media[0]);
-            if (!waitingForCurrent) personalListWaitByChannel.delete(ch);
-            const playNext = getMyList(ch)[0]?._playNext === true;
-            const wantMyList =
-                !waitingForCurrent && !topIsOwner && hasMyListSong &&
-                (playNext || effectiveSource === 'mylist' || !hasViewerSong);
+                // Decide whether to promote a My List song into Basti's front row now:
+                //  - 'mylist' mode : always prefer My List.
+                //  - 'switch' mode : when it's My List's turn (effectiveSource === 'mylist').
+                //  - ANY mode      : automatic fallback — if there's no viewer song to
+                //                    play but a personal-list song exists, promote it so
+                //                    the overlay never dead-ends on an empty viewer list.
+                const waitingFor = personalListWaitByChannel.get(ch);
+                const waitingForCurrent = waitingFor && waitingFor === songIdentity(media[0]);
+                if (!waitingForCurrent) personalListWaitByChannel.delete(ch);
+                const playNext = getMyList(ch)[0]?._playNext === true;
+                const wantMyList =
+                    !waitingForCurrent && !topIsOwner && hasMyListSong &&
+                    (playNext || effectiveSource === 'mylist' || !hasViewerSong);
 
-            if (wantMyList && req.query.observe !== '1') {
-                const pushed = await promoteMyListHeadToBasti(ch);
-                if (pushed) {
-                    const data = await bastiGet(`/getallmedia/${ch}`);
-                    media = Array.isArray(data.media) ? data.media : [];
+                if (wantMyList && req.query.observe !== '1') {
+                    const unavailable = await unavailableYouTubeId(getMyList(ch)[0], 'audio');
+                    if (unavailable) {
+                        retireUnavailableMyListVideo(ch, unavailable);
+                        io.to(`ch:${ch}`).emit('queue:update', { channel: ch });
+                        continue;
+                    }
+                    const pushed = await promoteMyListHeadToBasti(ch);
+                    if (pushed) {
+                        const data = await bastiGet(`/getallmedia/${ch}`);
+                        media = Array.isArray(data.media) ? data.media : [];
+                    }
                 }
+
+                if (req.query.observe !== '1') {
+                    const unavailable = await unavailableYouTubeId(media[0], isOwnerSong(media[0], ch) ? 'audio' : 'video');
+                    if (unavailable) {
+                        const latest = await bastiGet(`/getallmedia/${encodeURIComponent(ch)}`);
+                        const latestMedia = Array.isArray(latest.media) ? latest.media : [];
+                        if (songIdentity(latestMedia[0]) === songIdentity(media[0])) await consumePlaybackHead(ch, unavailable);
+                        const refreshed = await bastiGet(`/getallmedia/${encodeURIComponent(ch)}`);
+                        media = Array.isArray(refreshed.media) ? refreshed.media : [];
+                        continue;
+                    }
+                }
+                break;
             }
 
             const current = media[0]
@@ -908,29 +988,7 @@ async function advancePlayback(ch, playbackId, onlyIfPlaying = false, unavailabl
                     return { success: true, advanced: false };
             }
         }
-        await bastiPost(`/removemedia/${encodeURIComponent(ch)}/0`);
-        const playing = promotedMyListByChannel.get(ch);
-        // Invalidate the consumed playback before any subsequent disk write.
-        // Even a save failure must not let another player remove its successor.
-        personalListWaitByChannel.delete(ch);
-        playbackByChannel.delete(ch);
-        playbackClock.clear(ch);
-        promotedMyListByChannel.delete(ch);
-        if (unavailable) {
-            // Retire confirmed unavailable tracks from the active personal list,
-            // including loop duplicates. Saved playlist snapshots stay intact.
-            if (playing) retiredMyListSongs.add(playing);
-            const data = loadChannelMyList(ch);
-            data.items = data.items.filter(item => parseYouTubeVideoId(item.url || item.media || '') !== unavailable.videoId);
-            saveChannelMyList(ch, data);
-        }
-        const modeData = loadChannelMode(ch);
-        if (modeData.mode === 'switch') {
-            modeData.switchTurn = modeData.switchTurn === 'mylist' ? 'requests' : 'mylist';
-            saveChannelMode(ch, modeData);
-        }
-        io.to(`ch:${ch}`).emit('queue:update', { channel: ch });
-        return { success: true, advanced: true };
+        return consumePlaybackHead(ch, unavailable?.videoId);
     });
 }
 
@@ -1474,6 +1532,17 @@ async function playLocalFileNow(req, res) {
         }
     });
 }
+
+// Express's default 404/error pages are HTML. API callers always need JSON,
+// including malformed requests and paths from mismatched frontend versions.
+app.use('/api', (_req, res) => res.status(404).json({ code: 'API_NOT_FOUND', error: 'The app API endpoint was not found. Update and restart the server, then reload the page.' }));
+app.use('/api', (err, _req, res, next) => {
+    if (res.headersSent) return next(err);
+    const status = Number.isInteger(err.status) && err.status >= 400 && err.status < 600 ? err.status : 500;
+    const invalidJson = err.type === 'entity.parse.failed';
+    res.status(status).json({ code: invalidJson ? 'INVALID_JSON' : 'API_ERROR',
+        error: invalidJson ? 'The request body is not valid JSON.' : 'The app server could not complete this request.' });
+});
 
 // ── Socket.io ─────────────────────────────────────────────────────────────────
 

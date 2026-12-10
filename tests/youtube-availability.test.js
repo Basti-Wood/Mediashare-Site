@@ -123,3 +123,63 @@ test('cancelling during existence checks aborts the request and preserves the pr
     assert.equal((await h.status()).status, 'cancelled');
     assert.deepEqual(await h.list(), before);
 });
+
+test('old missing requests are removed server-side before players receive them, even with simultaneous polls', async t => {
+    const missing = A;
+    const lookups = [];
+    const h = await setup(t, { youtubeLookup: async url => {
+        const id = videoId(url);
+        lookups.push(id);
+        return response(id === missing ? 404 : 200, id);
+    } });
+    h.queues.set('alice', [missing, B].map(id => ({ id, media: 'https://youtu.be/' + id, username: 'viewer' })));
+    const results = await Promise.all([h.request('/api/channels/alice/current'), h.request('/api/channels/alice/current')]);
+    assert.ok(results.every(result => result.data.current.id === B));
+    assert.equal(results[0].data.current._playbackId, results[1].data.current._playbackId);
+    assert.equal(h.calls.filter(call => call.action === 'removemedia').length, 1);
+    assert.equal(h.cacheTools.calls.some(call => call.command === 'yt-dlp' && call.args.at(-1).endsWith(missing)), false);
+    assert.equal(lookups.filter(id => id === B).length, 1, 'polling players share the recent availability check');
+});
+
+test('missing personal entries and loop duplicates are retired before promotion without changing saved snapshots', async t => {
+    const h = await setup(t, { youtubeLookup: async url => response(videoId(url) === A ? 410 : 200, 'Available') });
+    h.musicLibrary.saveAndLoad('alice', { id: 'old-playlist', title: 'Saved', items: [A, A, B].map(id => ({ url: 'https://youtu.be/' + id, title: id, platform: 'youtube' })) });
+    await h.api('/api/mode/alice', 'POST', { mode: 'mylist', mylistLoop: true });
+    const current = (await h.request('/api/channels/alice/current')).data.current;
+    assert.ok(current.media.endsWith(B));
+    assert.equal(h.calls.filter(call => call.action === 'setmediatop').length, 1);
+    assert.ok((await h.list()).every(item => item.url.endsWith(B)));
+    assert.equal(h.musicLibrary.playlist('alice', 'old-playlist').items.length, 3);
+});
+
+test('a read-only observer does not remove a missing request', async t => {
+    const h = await setup(t, { youtubeLookup: async () => response(404) });
+    h.queues.set('alice', [{ id: A, media: 'https://youtu.be/' + A, username: 'viewer' }]);
+    const current = (await h.request('/api/channels/alice/current?observe=1')).data.current;
+    assert.equal(current.id, A);
+    assert.equal(h.queues.get('alice').length, 1);
+    assert.equal(h.calls.filter(call => call.action === 'removemedia').length, 0);
+});
+
+test('temporary availability lookup failures keep existing requests queued', async t => {
+    const h = await setup(t, { youtubeLookup: async () => response(503) });
+    h.queues.set('alice', [{ id: A, media: 'https://youtu.be/' + A, username: 'viewer' }]);
+    const current = (await h.request('/api/channels/alice/current')).data.current;
+    assert.equal(current.id, A);
+    assert.equal(h.calls.filter(call => call.action === 'removemedia').length, 0);
+});
+
+test('a slow availability result cannot remove a request that replaced the missing head', async t => {
+    let h;
+    h = await setup(t, { youtubeLookup: async url => {
+        if (videoId(url) === A) {
+            h.queues.set('alice', [{ id: B, media: 'https://youtu.be/' + B, username: 'viewer' }]);
+            return response(404);
+        }
+        return response(200, 'Next');
+    } });
+    h.queues.set('alice', [{ id: A, media: 'https://youtu.be/' + A, username: 'viewer' }]);
+    const current = (await h.request('/api/channels/alice/current')).data.current;
+    assert.equal(current.id, B);
+    assert.equal(h.calls.filter(call => call.action === 'removemedia').length, 0);
+});

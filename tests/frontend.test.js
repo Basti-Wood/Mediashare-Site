@@ -75,6 +75,7 @@ function frontend(h, file, cookie, options = {}) {
             ? (options.info ? options.info(url) : Promise.resolve(new Response(JSON.stringify({ status: 'ready', duration: 180 }), { headers: { 'Content-Type': 'application/json' } })))
             : fetch(h.base + url, { ...request, headers: { ...request.headers, ...(cookie ? { Cookie: cookie } : {}) } }),
     });
+    vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../scrs/frontend/api.js'), 'utf8'), context, { filename: 'api.js' });
     const source = fs.readFileSync(path.resolve(__dirname, '../scrs/frontend', file), 'utf8');
     const ready = vm.runInContext(source, context, { filename: file });
     return { context, elements, errors, audios, plays, outputs, windowHandlers, documentHandlers, ready, opened,
@@ -835,7 +836,32 @@ test('a nonexistent requested video advances automatically using the real server
     assert.equal(h.calls.filter(call => call.action === 'removemedia').length, 1);
 });
 
-test('an all-private looping personal list becomes idle after one verified skip instead of looping forever', async t => {
+test('an HTML preparation response explains the API failure and never starts or removes a valid video', async t => {
+    for (const status of [200, 403, 404, 502]) {
+        const h = await setup(t);
+        h.queues.set('alice', [{ id: 'A', media: 'https://youtu.be/AAAAAAAAAAA', username: 'viewer' }]);
+        const ui = frontend(h, 'overlay.js', h.cookie, { info: async () => new Response('<!DOCTYPE html><title>Error</title>',
+            { status, headers: { 'Content-Type': 'text/html' } }) });
+        await ui.ready;
+        assert.equal(ui.plays.length, 0);
+        assert.equal(h.queues.get('alice').length, 1);
+        const message = ui.elements.get('playback-message').textContent;
+        assert.match(message, new RegExp(String(status)));
+        assert.equal(message.includes('Unexpected token'), false);
+        assert.equal(h.calls.filter(call => call.action === 'removemedia').length, 0);
+    }
+});
+
+test('a malformed successful preparation response cannot start a song', async t => {
+    const h = await setup(t);
+    await h.add('AAAAAAAAAAA');
+    const ui = frontend(h, 'overlay.js', h.cookie, { info: async () => new Response(JSON.stringify({ success: true })) });
+    await ui.ready;
+    assert.equal(ui.plays.length, 0);
+    assert.match(ui.elements.get('playback-message').textContent, /invalid player response/);
+});
+
+test('an all-private looping personal list becomes idle before any song is promoted', async t => {
     const tools = require('./helpers/media-tools').createMediaTools({ downloadFailure: 'Private video' });
     const h = await setup(t, { cacheSpawn: tools.spawn });
     await h.add('AAAAAAAAAAA');
@@ -845,11 +871,11 @@ test('an all-private looping personal list becomes idle after one verified skip 
     const ui = frontend(h, 'overlay.js', undefined, { info: async () => new Response(JSON.stringify({
         status: 'failed', code: 'YOUTUBE_UNAVAILABLE', error: 'Private video' }), { status: 502 }) });
     await ui.ready;
-    await until(() => h.calls.some(call => call.action === 'removemedia') && ui.run('currentItemId') === null);
+    assert.equal(ui.run('currentItemId'), null);
     assert.equal(ui.plays.length, 0);
     assert.equal(ui.audios[0].hidden, true);
     assert.equal((await h.api('/api/mylist/alice')).data.items.length, 0);
-    assert.equal(h.calls.filter(call => call.action === 'removemedia').length, 1);
+    assert.equal(h.calls.filter(call => call.action === 'removemedia' || call.action === 'setmediatop').length, 0);
 });
 
 test('late silent pop-out and OBS join the main position; pause, seek and resume stay synchronized', async t => {
