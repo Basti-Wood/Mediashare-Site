@@ -371,11 +371,26 @@ function playbackIdFor(channel, item) {
     return playback.id;
 }
 
-function parseYouTubeVideoId(url) {
-    const s = String(url);
-    if (/^[A-Za-z0-9_-]{11}$/.test(s)) return s;
-    const m = s.match(/(?:youtube\.com\/(?:watch\?.*?v=|shorts\/|embed\/|v\/|e\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/);
-    return m ? m[1] : null;
+function trustedMediaUrl(value, hosts) {
+    try {
+        const url = new URL(String(value));
+        return url.protocol === 'https:' && hosts.includes(url.hostname) &&
+            !url.username && !url.password && !url.port ? url : null;
+    } catch { return null; }
+}
+function parseYouTubeVideoId(value) {
+    if (/^[A-Za-z0-9_-]{11}$/.test(value)) return value;
+    const url = trustedMediaUrl(value, ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be']);
+    if (!url) return null;
+    const id = url.hostname === 'youtu.be' ? url.pathname.slice(1) :
+        url.pathname === '/watch' ? url.searchParams.get('v') :
+        url.pathname.match(/^\/(?:shorts|embed|v|e)\/([^/]+)$/)?.[1];
+    return /^[A-Za-z0-9_-]{11}$/.test(id || '') ? id : null;
+}
+function canonicalSpotifyUrl(value) {
+    const url = trustedMediaUrl(value, ['open.spotify.com']);
+    const match = url?.pathname.match(/^\/(track|album|playlist)\/([A-Za-z0-9]+)\/?$/);
+    return match ? 'https://open.spotify.com/' + match[1] + '/' + match[2] : null;
 }
 
 function parseYouTubePlaylistId(url) {
@@ -419,6 +434,10 @@ app.use(session({
     cookie: { httpOnly: true, sameSite: 'lax', secure: 'auto', maxAge: REMEMBER_LOGIN_MS }
 }));
 
+app.use((_req, res, next) => {
+    res.setHeader('Content-Security-Policy', "media-src 'self'; frame-src 'self' https://open.spotify.com; object-src 'none'; base-uri 'self'");
+    next();
+});
 app.use(express.static(path.join(__dirname, '../..')));
 
 // Suppress favicon 404
@@ -594,11 +613,11 @@ app.post('/api/mylist/:owner/add', requireAuth, async (req, res) => {
         const title = metadata.title?.trim();
         if (!title || placeholderYouTubeVideoId(title))
             return res.status(422).json({ error: 'YouTube videos without a resolved title are not added to the list.', code: 'YOUTUBE_PLACEHOLDER_TITLE' });
-        added.push({ url: rawUrl, title, platform: 'youtube', addedAt: now });
-    } else if (rawUrl.includes('spotify.com')) {
-        added.push({ url: rawUrl, title: 'Spotify Track', platform: 'spotify', addedAt: now });
+        added.push({ url: `https://youtu.be/${videoId}`, title, platform: 'youtube', addedAt: now });
+    } else if (canonicalSpotifyUrl(rawUrl)) {
+        added.push({ url: canonicalSpotifyUrl(rawUrl), title: 'Spotify Track', platform: 'spotify', addedAt: now });
     } else {
-        added.push({ url: rawUrl, title: rawUrl, platform: 'other', addedAt: now });
+        return res.status(400).json({ error: 'Unsupported media URL.' });
     }
     const data = loadChannelMyList(req.params.owner);
     data.items.push(...added);
