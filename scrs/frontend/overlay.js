@@ -1,12 +1,38 @@
 'use strict';
 
-function getYouTubeId(url) {
-    if (/^[A-Za-z0-9_-]{11}$/.test(url)) return url;
-    return String(url).match(/(?:youtube\.com\/(?:watch\?.*?v=|shorts\/|embed\/|v\/|e\/)|youtu\.be\/)([^"&?/\s]{11})/)?.[1] || null;
+function trustedUrl(value, hosts) {
+    try {
+        const url = new URL(String(value));
+        return url.protocol === 'https:' && hosts.includes(url.hostname) &&
+            !url.username && !url.password && !url.port ? url : null;
+    } catch { return null; }
 }
-function getSpotifyInfo(url) {
-    const match = String(url).match(/spotify\.com\/(track|album|playlist)\/([A-Za-z0-9]+)/);
+function getYouTubeId(value) {
+    if (/^[A-Za-z0-9_-]{11}$/.test(value)) return value;
+    const url = trustedUrl(value, ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be']);
+    if (!url) return null;
+    const id = url.hostname === 'youtu.be' ? url.pathname.slice(1) :
+        url.pathname === '/watch' ? url.searchParams.get('v') :
+        url.pathname.match(/^\/(?:shorts|embed|v|e)\/([^/]+)$/)?.[1];
+    return /^[A-Za-z0-9_-]{11}$/.test(id || '') ? id : null;
+}
+function getSpotifyInfo(value) {
+    const url = trustedUrl(value, ['open.spotify.com']);
+    const match = url?.pathname.match(/^\/(track|album|playlist)\/([A-Za-z0-9]+)\/?$/);
     return match ? { type: match[1], id: match[2] } : null;
+}
+function localMediaSource(value) {
+    try {
+        const raw = String(value);
+        const source = /^%2fapi%2flocal-media%2f/i.test(raw) ? decodeURIComponent(raw) : raw;
+        if (!source.startsWith('/api/local-media/') || /[\\\\\u0000-\u0020]/.test(source)) return null;
+        const url = new URL(source, window.location.origin);
+        if (url.origin !== window.location.origin || !url.pathname.startsWith('/api/local-media/') || url.search || url.hash) return null;
+        const parts = url.pathname.slice('/api/local-media/'.length).split('/').map(decodeURIComponent);
+        if (![2, 3].includes(parts.length) || parts[0] !== CHANNEL ||
+            parts.some(part => !part || part === '.' || part === '..' || /[\/\\\\\u0000-\u001f]/.test(part))) return null;
+        return '/api/local-media/' + parts.map(encodeURIComponent).join('/');
+    } catch { return null; }
 }
 
 const params = new URLSearchParams(window.location.search);
@@ -511,9 +537,13 @@ function playItem(item, { retry = false, playback } = {}) {
     currentMediaItem = item;
     playbackState = null;
     appliedSeekVersion = -1;
-    if (platform === 'local' || /(\/|%2F)api(\/|%2F)local-media(\/|%2F)/.test(url)) {
-        const cleanUrl = /^%2fapi%2flocal-media%2f/i.test(url) ? decodeURIComponent(url) : url;
-        playNative(item, cleanUrl, 'local', playback);
+    const localSource = localMediaSource(url);
+    if (localSource) {
+        playNative(item, localSource, 'local', playback);
+        return;
+    }
+    if (platform === 'local') {
+        showPlaybackMessage('Invalid local media source. Skip this song.', true);
         return;
     }
     const videoId = getYouTubeId(url);
